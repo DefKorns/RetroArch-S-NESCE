@@ -2,7 +2,9 @@
 transfer_default
 chmod +x "$rootfs"/bin/*
 chmod +x "$rootfs"/usr/bin/*
-mkdir -p "$rootfs/etc/libretro/system"
+for dir in system core info shaders cheats downloads playlists thumbnails screenshots database/rdb database/cursors filters/audio filters/video config/remaps; do
+  mkdir -p "$rootfs/etc/libretro/$dir"
+done
 [ -f "/newroot/usr/share/kachikachi/fds_bios.bin" ] && cp -f /newroot/usr/share/kachikachi/fds_bios.bin "$rootfs/etc/libretro/system/disksys.rom"
 rm -f "$rootfs/etc/libretro/joypad_autoconf/clovercon1.cfg"
 rm -f "$rootfs/etc/libretro/joypad_autoconf/clovercon2.cfg"

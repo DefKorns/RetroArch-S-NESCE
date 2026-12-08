@@ -3,7 +3,7 @@ MOD_NAME     := RetroArch (S)NESCE
 MOD_CATEGORY := RetroArch
 MOD_DIR      := classicmini/mod
 LIBRETRO_DIR := classicmini/mod/etc/libretro
-MOD_DEPS     := classicmini/mod/bin/retroarch classicmini/mod/bin/fbgrab classicmini/mod/bin/retroarch_watchdog $(LIBRETRO_DIR)/assets/ozone/regular.ttf $(LIBRETRO_DIR)/joypad_autoconf/udev/Sony-PlayStation3-DualShock3-Controller-USB.cfg
+MOD_DEPS     := classicmini/mod/bin/retroarch classicmini/mod/bin/fbgrab classicmini/mod/bin/retroarch_watchdog $(LIBRETRO_DIR)/assets/ozone/regular.ttf $(LIBRETRO_DIR)/joypad_autoconf/udev/Sony-PlayStation3-DualShock3-Controller-USB.cfg $(LIBRETRO_DIR)/filters/video/2xBR.filt $(LIBRETRO_DIR)/database/cursors/list_all_snes_streetfighter_games.dbc
 
 all: hmod
 
@@ -18,12 +18,17 @@ $(LIBRETRO_DIR)/assets/ozone/regular.ttf:
 
 $(LIBRETRO_DIR)/joypad_autoconf/udev/Sony-PlayStation3-DualShock3-Controller-USB.cfg: $(LIBRETRO_DIR)/assets/ozone/regular.ttf
 
+$(LIBRETRO_DIR)/database/cursors/list_all_snes_streetfighter_games.dbc: $(LIBRETRO_DIR)/assets/ozone/regular.ttf
+
+$(LIBRETRO_DIR)/filters/video/2xBR.filt: classicmini/filters.txt classicmini/build_filters.sh
+	sh classicmini/build_filters.sh $(LIBRETRO_DIR)
+
 classicmini/mod/bin/retroarch_watchdog: classicmini/src/retroarch_watchdog.c
 	$(CROSS_PREFIX)gcc -std=gnu99 -O2 -Wall -o $@ $<
 	$(CROSS_PREFIX)strip $@
 
 clean:
-	rm -rf out/ classicmini/mod/bin/retroarch classicmini/mod/bin/fbgrab classicmini/mod/bin/retroarch_watchdog $(LIBRETRO_DIR)/assets $(LIBRETRO_DIR)/joypad_autoconf
+	rm -rf out/ classicmini/mod/bin/retroarch classicmini/mod/bin/fbgrab classicmini/mod/bin/retroarch_watchdog $(LIBRETRO_DIR)/assets $(LIBRETRO_DIR)/joypad_autoconf $(LIBRETRO_DIR)/filters $(LIBRETRO_DIR)/database
 	$(MAKE) -f Makefile clean
 
 include vendor/hmod-build/hmod.mk
