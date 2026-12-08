@@ -1,6 +1,14 @@
 name: mini1-tar
 
 on:
+  workflow_call:
+    inputs:
+      tar_name:
+        type: string
+        default: retroarch-1.22.2.tar
+      release_tag:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       tar_name:
@@ -9,8 +17,6 @@ on:
       release_tag:
         description: Existing release to attach the tar to (empty keeps it as a job artifact only)
         default: ''
-  push:
-    tags: ['mini1-*']
 
 permissions:
   contents: write
