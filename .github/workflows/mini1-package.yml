@@ -134,6 +134,7 @@ jobs:
           run picodrive picodrive -f Makefile.libretro \
             'CC=arm-linux-gnueabihf-gcc -DHWCAP2_AES=1 -DHWCAP2_SHA1=4 -DHWCAP2_SHA2=8 -DHWCAP2_CRC32=16'
           xz -9e out/genesis_plus_gx_libretro.so out/picodrive_libretro.so
+          for c in out/*_libretro.so.xz; do mv "$c" "${c%.xz}"; done
 
       - name: Build filters
         run: |
@@ -161,7 +162,7 @@ jobs:
           mkdir -p "$cfg"/{assets,autoconfig,cores,info,overlay,shaders,filters/audio,filters/video,database/cursors}
           for d in cheats database/rdb downloads playlists system thumbnails; do mkdir -p "$cfg/$d"; done
           install -m 755 out/retroarch "$root/retroarch"
-          install -m 644 out/*_libretro.so.xz "$cfg/cores/"
+          install -m 644 out/*_libretro.so "$cfg/cores/"
           tar -xzf out/frontend/assets.tar.gz -C "$cfg/assets"
           unzip -q out/frontend/info.zip -d "$cfg/info"
           unzip -q out/frontend/shaders_glsl.zip -d "$cfg/shaders"
@@ -252,12 +253,12 @@ jobs:
             [ -z "$max" ] || [ "$(printf '%s\n2.16\n' "$max" | sort -V | tail -n1)" = 2.16 ] || fail "$1 needs GLIBC_$max"
           }
           check_elf pkg/retroarch/retroarch
-          for c in out/*_libretro.so.xz; do
+          for c in out/*_libretro.so; do
             xz -t "$c"
             xz -dc "$c" > "$RUNNER_TEMP/core.so"
             check_elf "$RUNNER_TEMP/core.so"
           done
-          [ "$(ls out/*_libretro.so.xz | wc -l)" = 2 ] || fail "expected two cores"
+          [ "$(ls out/*_libretro.so | wc -l)" = 2 ] || fail "expected two cores"
 
           needed=$(readelf -d pkg/retroarch/retroarch | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sed 's/\.so.*//' | sort | tr '\n' ' ')
           want="libGLESv2 libasound libc libdl libEGL libm libpthread librt libudev "
