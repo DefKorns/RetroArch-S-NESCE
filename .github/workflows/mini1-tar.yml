@@ -1,0 +1,294 @@
+name: mini1-tar
+
+on:
+  workflow_dispatch:
+    inputs:
+      tar_name:
+        description: Name of the tar artifact
+        default: retroarch-1.22.2.tar
+      release_tag:
+        description: Existing release to attach the tar to (empty keeps it as a job artifact only)
+        default: ''
+  push:
+    tags: ['mini1-*']
+
+permissions:
+  contents: write
+
+env:
+  RA_REPO: https://github.com/libretro/RetroArch
+  RA_REF: 22be80697613936ba8f4ee51c00add3a86afdc06 # upstream master after v1.22.2, has retrossl
+  TOOLCHAIN: ghcr.io/defkorns/classicmini-cross-toolchain@sha256:8b922bd2975db9903c75aacb09b460163f72d1f9ed636ff5e8ad971d0d7c4f6d
+  GPGX_REF: 60bee4c724859710ce05672239e5b601ad01382e
+  PICODRIVE_REF: 1890c2932234c9d30f4cd3851d02228baae8f09e
+  DATA_REPO: https://github.com/DefKorns/retroarch-snesce-cores
+  DATA_REF: ed0d271ff7626a5b3d780c79f5632b146ed3ca58
+  AUTOCONFIG_REF: 2f73cbf1f74904233f1c91a5c8e220565a880375
+
+jobs:
+  tar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: self
+
+      - name: Fetch sources
+        run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "$2" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            [ "$(git -C "$1" rev-parse HEAD)" = "$3" ]
+          }
+          fetch ra "$RA_REPO" "$RA_REF"
+          fetch gpgx https://github.com/libretro/Genesis-Plus-GX "$GPGX_REF"
+          fetch picodrive https://github.com/libretro/picodrive "$PICODRIVE_REF"
+          fetch data "$DATA_REPO" "$DATA_REF"
+          git -C picodrive submodule update -q --init --recursive
+          db_ref=$(awk -F' *[|] *' '$1 == "database" { print $3 }' data/frontend/sources.txt)
+          git init -q cursors
+          git -C cursors sparse-checkout set cursors
+          git -C cursors fetch -q --depth 1 --filter=blob:none https://github.com/libretro/libretro-database "$db_ref"
+          git -C cursors checkout -q FETCH_HEAD
+          mkdir autoconfig
+          curl -fsSL "https://codeload.github.com/libretro/retroarch-joypad-autoconfig/tar.gz/$AUTOCONFIG_REF" \
+            | tar -xz --strip-components=1 -C autoconfig --wildcards '*/udev'
+
+      - name: Pull toolchain
+        run: |
+          docker pull "$TOOLCHAIN"
+          docker run --rm "$TOOLCHAIN" arm-linux-gnueabihf-gcc -dumpversion | grep -qx 4.9.4
+
+      - name: Build retroarch
+        run: |
+          set -eu
+          mkdir -p tools
+          curl -fsSL -o patchelf.tar.gz https://github.com/NixOS/patchelf/releases/download/0.18.0/patchelf-0.18.0-x86_64.tar.gz
+          echo "ce84f2447fb7a8679e58bc54a20dc2b01b37b5802e12c57eece772a6f14bf3f0  patchelf.tar.gz" | sha256sum -c -
+          tar -xzf patchelf.tar.gz -C tools ./bin/patchelf
+          docker run --rm -v "$PWD/tools/bin:/opt/tools:ro" "$TOOLCHAIN" /opt/tools/patchelf --version
+          cat > build_ra.sh <<'EOF'
+          set -eu
+          export PATH="/opt/tools:$PATH"
+          cross=arm-linux-gnueabihf-
+          work=/w/stubs
+          egl_ref=e964211ff5f7c2bcada786954a16d5b813379395
+          gl_ref=6af574a14089ccfee87efe230ebcdd8742859813
+          fetch() {
+            mkdir -p "$work/inc/$(dirname "$2")"
+            curl -fsSL "https://raw.githubusercontent.com/KhronosGroup/$1/$3/api/$2" -o "$work/inc/$2"
+          }
+          rm -rf "$work"
+          mkdir -p "$work/lib"
+          for h in EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h; do fetch EGL-Registry "$h" "$egl_ref"; done
+          for h in GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h; do fetch OpenGL-Registry "$h" "$gl_ref"; done
+          cp /opt/sdl2-headers/libudev.h "$work/inc/"
+          cp -r /usr/include/alsa "$work/inc/"
+          echo 'void ra_stub(void) {}' > "$work/stub.c"
+          for lib in libEGL.so libGLESv2.so libudev.so.1; do
+            "${cross}gcc" -shared -Wl,-soname,"$lib" -o "$work/lib/$lib" "$work/stub.c"
+          done
+          ln -s libudev.so.1 "$work/lib/libudev.so"
+          export C_INCLUDE_PATH="$work/inc" CPLUS_INCLUDE_PATH="$work/inc" LIBRARY_PATH="$work/lib:/usr/lib/arm-linux-gnueabihf"
+          export LDFLAGS="-L$work/lib -L/usr/lib/arm-linux-gnueabihf -Wl,--unresolved-symbols=ignore-all"
+          cd /w/ra
+          extra="--disable-sdl2 --enable-ssl --enable-retrossl --disable-rwebm --disable-rmp4 --disable-rav1 --disable-rvp9 --disable-rmpeg1"
+          extra="$extra --disable-oss --disable-cdrom --disable-chd --disable-rchd --disable-rrar --disable-rzstd --disable-rbzip2"
+          extra="$extra --disable-rdds --disable-rwebp --disable-rtga --disable-rbmp --disable-mcp --disable-networkgamepad"
+          extra="$extra --disable-materialui --disable-translate --disable-accessibility --disable-gamemode"
+          sed "s/--disable-discord\$/--disable-discord $extra/" Makefile.classic_sega_mini > Makefile.mini1
+          grep -q -- "--disable-discord $extra\$" Makefile.mini1 \
+            || { echo "FAIL: the configure line of Makefile.classic_sega_mini changed" >&2; exit 1; }
+          make -f Makefile.mini1
+          cp retroarch /w/out/retroarch
+          EOF
+          mkdir -p out
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -v "$PWD/tools/bin:/opt/tools:ro" "$TOOLCHAIN" sh /w/build_ra.sh
+
+      - name: Build cores
+        run: |
+          set -eu
+          cat > build_core.sh <<'EOF'
+          set -eu
+          name="$1"; lib="$2"; shift 2
+          cross=arm-linux-gnueabihf-
+          cd "/w/$name"
+          [ "$name" != picodrive ] || CC=gcc CXX=g++ CFLAGS=-O2 CXXFLAGS=-O2 CPPFLAGS='' LDFLAGS='' \
+            make -C cpu/cyclone CONFIG_FILE=../cyclone_config.h
+          make -j"$(nproc)" platform=classic_armv7_a7 CC=${cross}gcc CXX=${cross}g++ AR=${cross}ar "$@"
+          ${cross}strip -o "/w/out/${lib}_libretro.so" "${lib}_libretro.so"
+          EOF
+          run() {
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" "$TOOLCHAIN" sh /w/build_core.sh "$@"
+          }
+          mkdir -p out
+          run gpgx genesis_plus_gx -f Makefile.libretro platform=rpi2
+          run picodrive picodrive -f Makefile.libretro \
+            'CC=arm-linux-gnueabihf-gcc -DHWCAP2_AES=1 -DHWCAP2_SHA1=4 -DHWCAP2_SHA2=8 -DHWCAP2_CRC32=16'
+          xz -9e out/genesis_plus_gx_libretro.so out/picodrive_libretro.so
+
+      - name: Build filters
+        run: |
+          set -eu
+          cat > build_filters.sh <<'EOF'
+          set -eu
+          for dir in gfx/video_filters libretro-common/audio/dsp_filters; do
+            make -C "/w/ra/$dir" -j"$(nproc)" platform=unix compiler=arm-linux-gnueabihf-gcc
+            arm-linux-gnueabihf-strip /w/ra/"$dir"/*.so
+          done
+          EOF
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" "$TOOLCHAIN" sh /w/build_filters.sh
+
+      - name: Generate data
+        run: |
+          set -eu
+          cd data
+          sh frontend/build.sh "$PWD/../out/frontend"
+
+      - name: Assemble tree
+        run: |
+          set -eu
+          root=pkg/retroarch
+          cfg=$root/config/retroarch
+          mkdir -p "$cfg"/{assets,autoconfig,cores,info,overlay,shaders,filters/audio,filters/video,database/cursors}
+          for d in cheats database/rdb downloads playlists system thumbnails; do mkdir -p "$cfg/$d"; done
+          install -m 755 out/retroarch "$root/retroarch"
+          install -m 644 out/*_libretro.so.xz "$cfg/cores/"
+          tar -xzf out/frontend/assets.tar.gz -C "$cfg/assets"
+          unzip -q out/frontend/info.zip -d "$cfg/info"
+          unzip -q out/frontend/shaders_glsl.zip -d "$cfg/shaders"
+          cp -r autoconfig/udev "$cfg/autoconfig/"
+          while read -r file; do
+            case "$file" in
+              video/*) src=ra/gfx/video_filters ;;
+              audio/*) src=ra/libretro-common/audio/dsp_filters ;;
+            esac
+            install -m 644 "$src/${file#*/}" "$cfg/filters/$file"
+          done < self/classicmini/filters.txt
+          install -m 644 cursors/cursors/* "$cfg/database/cursors/"
+          find "$cfg/autoconfig" -name '*.cfg' -exec sed -i 's/\r$//' {} +
+          cp self/classicmini/autoconfig_overrides/*.cfg "$cfg/autoconfig/udev/"
+          ov=$cfg/overlay
+          printf '%s\n' 'overlays = "1"' 'overlay0_overlay = ""' 'overlay0_full_screen = true' \
+            'overlay0_rect = "0.0,0.0,1.0,1.0"' 'overlay0_descs = "1"' \
+            'overlay0_desc0 = "none,640,360,rect,640,360"' 'overlay0_desc0_overlay = ""' > "$ov/default.cfg"
+          sed 's|overlay0_overlay = ""|overlay0_overlay = "scanlines.png"|' "$ov/default.cfg" > "$ov/default_scanlines.cfg"
+          printf '%s\n' 'overlays = "1"' 'overlay0_overlay = "scanlines.png"' 'overlay0_full_screen = true' \
+            'overlay0_descs = "0"' > "$ov/scanlines.cfg"
+          python3 -I - "$ov/scanlines.png" <<'PY'
+          import struct, sys, zlib
+          w, h = 1280, 720
+          def chunk(tag, data):
+              body = tag + data
+              return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+          rows = b"".join(b"\x00" + (b"\xff" if y % 2 else b"\x00") * (w // 8) for y in range(h))
+          png = (b"\x89PNG\r\n\x1a\n"
+                 + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 1, 3, 0, 0, 0))
+                 + chunk(b"PLTE", b"\x00\x00\x00\x00\x00\x00")
+                 + chunk(b"tRNS", b"\x00\x80")
+                 + chunk(b"IDAT", zlib.compress(rows, 9))
+                 + chunk(b"IEND", b""))
+          with open(sys.argv[1], "wb") as f:
+              f.write(png)
+          PY
+
+          cat > keys.txt <<'EOF'
+          video_driver=gl
+          video_fullscreen=true
+          video_vsync=true
+          video_threaded=false
+          audio_driver=alsa
+          audio_latency=64
+          audio_sync=true
+          input_driver=udev
+          input_joypad_driver=udev
+          input_autodetect_enable=true
+          assets_directory=:/config/retroarch/assets
+          cheat_database_path=:/config/retroarch/cheats
+          content_database_path=:/config/retroarch/database/rdb
+          core_assets_directory=:/config/retroarch/downloads
+          joypad_autoconfig_dir=:/config/retroarch/autoconfig
+          libretro_directory=:/config/retroarch/cores
+          libretro_info_path=:/config/retroarch/info
+          overlay_directory=:/config/retroarch/overlay
+          playlist_directory=:/config/retroarch/playlists
+          system_directory=:/config/retroarch/system
+          thumbnails_directory=:/config/retroarch/thumbnails
+          video_shader_dir=:/config/retroarch/shaders
+          config_save_on_exit=true
+          savestate_auto_save=false
+          savestate_auto_load=false
+          pause_nonactive=false
+          rewind_enable=false
+          log_verbosity=false
+          EOF
+          awk -F= 'NR == FNR { v[$1] = $2; next }
+            { for (k in v) if ($0 ~ "^#? ?" k " =( |$)" &&!(k in done)) { print k " = \"" v[k] "\""; done[k] = 1; next } print }' \
+            keys.txt ra/retroarch.cfg > "$cfg/retroarch_DEFAULT.cfg"
+
+          find pkg -type d -exec chmod 755 {} +
+          find pkg -type f -exec chmod 644 {} +
+          chmod 755 pkg/retroarch/retroarch
+          cd pkg
+          tar --owner=0 --group=0 --numeric-owner --sort=name -cf "../${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}" retroarch
+
+      - name: Verify
+        run: |
+          set -eu
+          cfg=pkg/retroarch/config/retroarch
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+
+          check_elf() {
+            readelf -h "$1" | grep -q 'Machine:.*ARM' || fail "$1 is not ARM"
+            readelf -A "$1" | grep -q 'Tag_CPU_arch: v7' || fail "$1 is not ARMv7"
+            readelf -A "$1" | grep -q 'Tag_ABI_VFP_args: VFP registers' || fail "$1 is not hard-float"
+            max=$(readelf -V "$1" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n1)
+            [ -z "$max" ] || [ "$(printf '%s\n2.16\n' "$max" | sort -V | tail -n1)" = 2.16 ] || fail "$1 needs GLIBC_$max"
+          }
+          check_elf pkg/retroarch/retroarch
+          for c in out/*_libretro.so.xz; do
+            xz -t "$c"
+            xz -dc "$c" > "$RUNNER_TEMP/core.so"
+            check_elf "$RUNNER_TEMP/core.so"
+          done
+          [ "$(ls out/*_libretro.so.xz | wc -l)" = 2 ] || fail "expected two cores"
+
+          needed=$(readelf -d pkg/retroarch/retroarch | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sed 's/\.so.*//' | sort | tr '\n' ' ')
+          want="libGLESv2 libasound libc libdl libEGL libm libpthread librt libudev "
+          want=$(printf '%s' "$want" | tr ' ' '\n' | sort | tr '\n' ' ')
+          [ "$needed" = "$want" ] || fail "NEEDED differs: $needed"
+
+          for d in cheats database/rdb downloads playlists system thumbnails; do
+            [ -d "$cfg/$d" ] && [ -z "$(ls -A "$cfg/$d")" ] || fail "$d is not an empty directory"
+          done
+          [ "$(find pkg -type f -perm /111 | wc -l)" = 1 ] || fail "expected one executable"
+          [ -f "$cfg/info/genesis_plus_gx_libretro.info" ] || fail "no info for genesis_plus_gx (Mini profile missing)"
+          [ -f "$cfg/info/picodrive_libretro.info" ] || fail "no info for picodrive (Mini profile missing)"
+          [ -n "$(ls -A "$cfg/shaders")" ] || fail "no shaders"
+          [ -n "$(ls -A "$cfg/overlay")" ] || fail "no overlay"
+          for d in filters/video filters/audio database/cursors; do
+            [ -n "$(ls -A "$cfg/$d")" ] || fail "$d is empty"
+          done
+          for f in "$cfg"/filters/*/*.so; do check_elf "$f"; done
+          [ "$(tar -tvf *.tar | awk '$2 != "0/0"' | wc -l)" = 0 ] || fail "not all owned by root"
+
+          [ "$(grep -c '^[a-z_]* = ' "$cfg/retroarch_DEFAULT.cfg")" = 28 ] || fail "DEFAULT has not exactly 28 active keys"
+          [ "$(wc -l < "$cfg/retroarch_DEFAULT.cfg")" = "$(wc -l < ra/retroarch.cfg)" ] || fail "DEFAULT line count differs from the skeleton"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}
+          path: '*.tar'
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -eu
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          gh release upload "$RELEASE_TAG" ./*.tar --repo "$GITHUB_REPOSITORY" --clobber
