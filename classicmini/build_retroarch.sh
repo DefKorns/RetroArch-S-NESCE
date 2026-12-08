@@ -49,7 +49,7 @@ ln -s libudev.so.1 "$work/lib/libudev.so"
 
 arch="-marm -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
 export CC="${cross}gcc" CXX="${cross}g++" AR="${cross}ar"
-export CFLAGS="$arch -I$work/inc"
+export CFLAGS="$arch -I$work/inc -DHAVE_LANGMINI"
 export CXXFLAGS="$CFLAGS"
 export LDFLAGS="-L$work/lib -L/usr/lib/arm-linux-gnueabihf -Wl,--unresolved-symbols=ignore-all"
 
