@@ -1,21 +1,15 @@
-name: mini1-tar
+name: mini1-package
 
 on:
   workflow_call:
     inputs:
-      tar_name:
-        type: string
-        default: retroarch-1.22.2.tar
       release_tag:
         type: string
         default: ''
   workflow_dispatch:
     inputs:
-      tar_name:
-        description: Name of the tar artifact
-        default: retroarch-1.22.2.tar
       release_tag:
-        description: Existing release to attach the tar to (empty keeps it as a job artifact only)
+        description: Existing release to attach the package to (empty keeps it as a job artifact only)
         default: ''
 
 permissions:
@@ -32,19 +26,11 @@ env:
   AUTOCONFIG_REF: 2f73cbf1f74904233f1c91a5c8e220565a880375
 
 jobs:
-  tar:
+  package:
     runs-on: ubuntu-24.04
     env:
-      TAR_NAME: ${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}
+      PACKAGE_NAME: retroarch-1.22.2.unbound-retroarch
     steps:
-      - name: Check the tar name
-        run: |
-          case "$TAR_NAME" in
-            ''|*[!A-Za-z0-9._-]*|*/*) echo "FAIL: invalid tar name" >&2; exit 1 ;;
-            *.tar) ;;
-            *) echo "FAIL: the tar name must end in .tar" >&2; exit 1 ;;
-          esac
-
       - uses: actions/checkout@v7
         with:
           path: self
@@ -251,8 +237,6 @@ jobs:
           find pkg -type d -exec chmod 755 {} +
           find pkg -type f -exec chmod 644 {} +
           chmod 755 pkg/retroarch/retroarch
-          cd pkg
-          tar --owner=0 --group=0 --numeric-owner --sort=name -cf "../$TAR_NAME" retroarch
 
       - name: Verify
         run: |
@@ -292,31 +276,30 @@ jobs:
             [ -n "$(ls -A "$cfg/$d")" ] || fail "$d is empty"
           done
           for f in "$cfg"/filters/*/*.so; do check_elf "$f"; done
-          [ "$(tar -tvf *.tar | awk '$2 != "0/0"' | wc -l)" = 0 ] || fail "not all owned by root"
 
           [ "$(grep -c '^[a-z_]* = ' "$cfg/retroarch_DEFAULT.cfg")" = 28 ] || fail "DEFAULT has not exactly 28 active keys"
           [ "$(wc -l < "$cfg/retroarch_DEFAULT.cfg")" = "$(wc -l < ra/retroarch.cfg)" ] || fail "DEFAULT line count differs from the skeleton"
 
       - name: Package for Unbound
-        if: inputs.release_tag != ''
         env:
           SIGNING_KEY: ${{ secrets.UNBOUND_RETROARCH_SIGNING_KEY }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -eu
           [ -n "$SIGNING_KEY" ] || { echo "FAIL: the UNBOUND_RETROARCH_SIGNING_KEY secret is not set" >&2; exit 1; }
+          version=${RELEASE_TAG#v}
+          [ -n "$version" ] || version=dev-$(printf '%.7s' "$GITHUB_SHA")
+          root=$PWD/pkg/retroarch
+          [ -f "$root/retroarch" ] || { echo "FAIL: no retroarch binary" >&2; exit 1; }
+          [ "$(find "$root" -type l | wc -l)" -eq 0 ] || { echo "FAIL: the tree has symbolic links" >&2; exit 1; }
           work=$RUNNER_TEMP/unbound
           trap 'rm -rf "$work"' EXIT
-          mkdir -p "$work/tree" "$work/stage/files"
+          mkdir -p "$work/stage/files"
           (umask 077; printf '%s\n' "$SIGNING_KEY" > "$work/key.pem")
-          tar -xf "$TAR_NAME" -C "$work/tree"
-          root=$work/tree/retroarch
-          [ -f "$root/retroarch" ] || { echo "FAIL: the tar has no retroarch binary" >&2; exit 1; }
-          [ "$(find "$root" -type l | wc -l)" -eq 0 ] || { echo "FAIL: the tar has symbolic links" >&2; exit 1; }
           (cd "$root" && find . -type f | sed 's|^\./||' | LC_ALL=C sort > "$work/paths")
           ! grep -q -E '[[:cntrl:]\]' "$work/paths" || { echo "FAIL: a path has control characters or a backslash" >&2; exit 1; }
           (cd "$root" && tr '\n' '\0' < "$work/paths" | xargs -0 sha256sum) > "$work/sums"
-          jq -R -s --arg version "${RELEASE_TAG#v}" '
+          jq -R -s --arg version "$version" '
             split("\n") | map(select(length > 0) | capture("^(?<sha256>[0-9a-f]{64})  (?<path>.*)$")
               | {path, mode: (if .path == "retroarch" or (.path | startswith("bin/")) then "755" else "644" end), sha256}) as $files
             | {format: 1, name: "retroarch", version: $version, files: $files}' "$work/sums" > "$work/stage/package.json"
@@ -329,20 +312,12 @@ jobs:
           done | xxd -r -p > "$work/stage/package.sig"
           [ "$(wc -c < "$work/stage/package.sig")" -eq 64 ]
           cp -a "$root/." "$work/stage/files/"
-          (cd "$work/stage" && zip -q -r -X -D "$GITHUB_WORKSPACE/${TAR_NAME%.tar}.unbound-retroarch" package.json package.sig files)
+          (cd "$work/stage" && zip -q -r -X -D "$GITHUB_WORKSPACE/$PACKAGE_NAME" package.json package.sig files)
 
       - uses: actions/upload-artifact@v7
-        if: inputs.release_tag == ''
         with:
-          name: ${{ env.TAR_NAME }}
-          path: '*.tar'
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v7
-        if: inputs.release_tag != ''
-        with:
-          name: ${{ env.TAR_NAME }}
-          path: '*.unbound-retroarch'
+          name: ${{ env.PACKAGE_NAME }}
+          path: ${{ env.PACKAGE_NAME }}
           if-no-files-found: error
 
       - name: Attach to the release
