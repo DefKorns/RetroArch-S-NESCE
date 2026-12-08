@@ -4,3 +4,6 @@ unset cfg_ra_write_test
 for shortcut in "$rootfs"/bin/*; do
   grep -qs '^# retroarch-shortcuts$' "$shortcut" && rm -f "$shortcut"
 done
+for dir in config/remaps filters/video filters/audio filters database/cursors database/rdb database screenshots thumbnails playlists downloads cheats shaders info core system; do
+  rmdir "$rootfs/etc/libretro/$dir" 2> /dev/null || true
+done

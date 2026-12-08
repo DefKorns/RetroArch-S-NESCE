@@ -34,7 +34,17 @@ env:
 jobs:
   tar:
     runs-on: ubuntu-24.04
+    env:
+      TAR_NAME: ${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}
     steps:
+      - name: Check the tar name
+        run: |
+          case "$TAR_NAME" in
+            ''|*[!A-Za-z0-9._-]*|*/*) echo "FAIL: invalid tar name" >&2; exit 1 ;;
+            *.tar) ;;
+            *) echo "FAIL: the tar name must end in .tar" >&2; exit 1 ;;
+          esac
+
       - uses: actions/checkout@v5
         with:
           path: self
@@ -75,6 +85,7 @@ jobs:
           echo "ce84f2447fb7a8679e58bc54a20dc2b01b37b5802e12c57eece772a6f14bf3f0  patchelf.tar.gz" | sha256sum -c -
           tar -xzf patchelf.tar.gz -C tools ./bin/patchelf
           docker run --rm -v "$PWD/tools/bin:/opt/tools:ro" "$TOOLCHAIN" /opt/tools/patchelf --version
+          git -C ra apply "$PWD/self/classicmini/langmini.patch"
           cat > build_ra.sh <<'EOF'
           set -eu
           export PATH="/opt/tools:$PATH"
@@ -107,6 +118,9 @@ jobs:
           sed "s/--disable-discord\$/--disable-discord $extra/" Makefile.classic_sega_mini > Makefile.mini1
           grep -q -- "--disable-discord $extra\$" Makefile.mini1 \
             || { echo "FAIL: the configure line of Makefile.classic_sega_mini changed" >&2; exit 1; }
+          sed -i 's/-mfloat-abi=hard" \.\/configure/-mfloat-abi=hard -DHAVE_LANGMINI" .\/configure/' Makefile.mini1
+          grep -q 'DHAVE_LANGMINI" \./configure' Makefile.mini1 \
+            || { echo "FAIL: the CFLAGS of Makefile.classic_sega_mini changed" >&2; exit 1; }
           make -f Makefile.mini1
           cp retroarch /w/out/retroarch
           EOF
@@ -238,7 +252,7 @@ jobs:
           find pkg -type f -exec chmod 644 {} +
           chmod 755 pkg/retroarch/retroarch
           cd pkg
-          tar --owner=0 --group=0 --numeric-owner --sort=name -cf "../${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}" retroarch
+          tar --owner=0 --group=0 --numeric-owner --sort=name -cf "../$TAR_NAME" retroarch
 
       - name: Verify
         run: |
@@ -285,7 +299,7 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: ${{ inputs.tar_name || 'retroarch-1.22.2.tar' }}
+          name: ${{ env.TAR_NAME }}
           path: '*.tar'
           if-no-files-found: error
 

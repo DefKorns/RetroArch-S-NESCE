@@ -39,16 +39,12 @@ rm -f "$dest/assets.tar.gz" "$dest/assets.tar" "$dest/assets.tar.sha256"
 curl -fsSL -o "$dest/shortcuts.list" "${assets_url%/*}/shortcuts.list" || echo "no shortcuts.list at ${assets_url%/*}" >&2
 curl -fsSL "https://codeload.github.com/libretro/retroarch-joypad-autoconfig/tar.gz/$autoconfig_ref" \
   | tar -xz --strip-components=1 -C "$dest/joypad_autoconf" --wildcards '*/udev'
-cursors_src="$dest/cursors.src"
-rm -rf "$cursors_src"
-git init -q "$cursors_src"
-git -C "$cursors_src" sparse-checkout set cursors
-git -C "$cursors_src" fetch -q --depth 1 --filter=blob:none https://github.com/libretro/libretro-database "$database_ref"
-git -C "$cursors_src" checkout -q FETCH_HEAD
 rm -rf "$dest/database/cursors"
 mkdir -p "$dest/database/cursors"
-cp "$cursors_src"/cursors/* "$dest/database/cursors/"
-rm -rf "$cursors_src"
+for cursor in list_all_ps1_games_from_publisher_eidos list_all_ps1_games_with_an_edge_rating_of_9_out_of_10 \
+  list_all_ps1_games_with_uk_origin list_all_snes_games_released_on_october_1995 list_all_snes_streetfighter_games; do
+  curl -fsSL -o "$dest/database/cursors/$cursor.dbc" "https://raw.githubusercontent.com/libretro/libretro-database/$database_ref/cursors/$cursor.dbc"
+done
 # some upstream profiles use CRLF, which hmod-check rejects
 find "$dest/joypad_autoconf" -name '*.cfg' -exec sed -i 's/\r$//' {} +
 # upstream maps no stick axes for the Clovercon, so the Wii Classic Controller sticks never reach RetroArch
